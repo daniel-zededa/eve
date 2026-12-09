@@ -334,6 +334,11 @@ type TestHarness struct {
 	// injecting proxy; resolved once by Init, see InitOption.
 	controllerFaults bool
 
+	// Secondary controllers the running test started (see
+	// StartSecondaryController); Close stops them.
+	secondaryControllersM sync.Mutex
+	secondaryControllers  []*SecondaryController
+
 	// Image server (HTTP file server serving EVE and app images).
 	imgServerListener net.Listener
 	imgServerDir      string // temp dir under $HOME/.evetest; removed in Close()
@@ -1007,6 +1012,9 @@ func Close() {
 		}
 	}
 	th.devicesM.Unlock()
+
+	// A secondary controller lives for one test only.
+	th.stopSecondaryControllers()
 
 	// Check for unexpected or missing device reboots.
 	// Skip when panicking (to avoid adding noise) or for the suite's own Close()
