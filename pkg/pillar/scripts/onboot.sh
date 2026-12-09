@@ -54,6 +54,143 @@ if ! mount -t securityfs securityfs "$SECURITYFSPATH"; then
     echo "$(date -Ins -u) mounting securityfs failed"
 fi
 
+RELOCATE_DIR="$PERSISTDIR/status/relocate"
+
+# relocate_set_state writes the relocation journal state atomically.
+relocate_set_state() {
+    echo "$1" > "$RELOCATE_DIR/state.tmp" && mv -f "$RELOCATE_DIR/state.tmp" "$RELOCATE_DIR/state"
+    sync
+}
+
+# relocate_wipe_contents empties a directory but keeps it.
+relocate_wipe_contents() {
+    [ -d "$1" ] && find "$1" -mindepth 1 -delete
+}
+
+# relocate_destroy_zfs_vault removes, on a ZFS /persist, the encrypted
+# datasets that belong to the previous controller: the vault (on EVE-k a zvol
+# holding containerd, Longhorn replicas and the saved /var/lib), the etcd and
+# witness zvols (EVE-k's /var/lib), and the leftovers of an EVE-kvm to EVE-k
+# vault migration, which vaultmgr would otherwise restore from. They are
+# locked and unmounted here; destroying them needs no key. vaultmgr then finds
+# no vault, wipes the stale sealed key and creates all of them afresh. Clear
+# (unencrypted) app volumes go too. Each step checks first, so a re-run after
+# a crash is safe.
+relocate_destroy_zfs_vault() {
+    for ds in persist/vault persist/vault2 persist/vault.old \
+            persist/etcd-storage persist/witness-storage; do
+        if zfs list -H -o name "$ds" >/dev/null 2>&1; then
+            zfs destroy -r "$ds" ||
+                echo "$(date -Ins -u) RELOCATE: zfs destroy -r $ds failed" | tee /dev/console
+        fi
+    done
+    zfs list -H -o name -d 1 persist/clear/volumes 2>/dev/null | tail -n +2 |
+        while read -r ds; do
+            zfs destroy -r "$ds" ||
+                echo "$(date -Ins -u) RELOCATE: zfs destroy -r $ds failed" | tee /dev/console
+        done
+}
+
+# Apply a relocation that zedagent committed (state "committed")
+# or that the device-steps.sh watchdog turned into a revert (state "revert"),
+# before anything reads controller-bound state. See pkg/pillar/relocate.
+#
+# Rewrites /config/server (and /config/root-certificate.pem if the request
+# carried a root) on the CONFIG partition and its copy in RAM; measure-config
+# runs after this script, so the new content is what PCR 14 records. Then
+# wipes state that belongs to the previous controller. Kept: device identity
+# (TPM key, device cert, soft serial, /persist/certs) and the network
+# configuration (DevicePortConfigList). Re-running after a crash is safe: the
+# state only becomes "applied" at the end.
+apply_pending_relocation() {
+    state=$(cat "$RELOCATE_DIR/state" 2>/dev/null)
+    case "$state" in
+        committed|revert) ;;
+        *) return ;;
+    esac
+    counter=$(cat "$RELOCATE_DIR/counter" 2>/dev/null)
+    server=$(cat "$RELOCATE_DIR/target_server" 2>/dev/null)
+    if [ -z "$server" ]; then
+        echo "$(date -Ins -u) RELOCATE: counter $counter: state $state without a target server; not applying" | tee /dev/console
+        relocate_set_state failed
+        return
+    fi
+    configdev=$(zboot partdev CONFIG)
+    if [ -z "$configdev" ]; then
+        echo "$(date -Ins -u) RELOCATE: counter $counter: no CONFIG partition; not applying" | tee /dev/console
+        return
+    fi
+    echo "$(date -Ins -u) RELOCATE: counter $counter: applying $state, server $server" | tee /dev/console
+
+    mkdir -p $CONFIGDIR_TMPMOUNT
+    if ! mount -t vfat -o flush,dirsync,noatime,rw "$configdev" $CONFIGDIR_TMPMOUNT; then
+        echo "$(date -Ins -u) RELOCATE: counter $counter: cannot mount $configdev; not applying" | tee /dev/console
+        return
+    fi
+    # Root first, then server: never pair a new server with an old root.
+    if [ -s "$RELOCATE_DIR/target_root.pem" ]; then
+        cp "$RELOCATE_DIR/target_root.pem" "$CONFIGDIR_TMPMOUNT/root-certificate.pem.new" &&
+            mv -f "$CONFIGDIR_TMPMOUNT/root-certificate.pem.new" "$CONFIGDIR_TMPMOUNT/root-certificate.pem"
+    fi
+    echo "$server" > "$CONFIGDIR_TMPMOUNT/server.new" &&
+        mv -f "$CONFIGDIR_TMPMOUNT/server.new" "$CONFIGDIR_TMPMOUNT/server"
+    # A bootstrap config is signed by the previous controller.
+    rm -f "$CONFIGDIR_TMPMOUNT/bootstrap-config.pb"
+    sync
+    blockdev --flushbufs "$configdev"
+    umount $CONFIGDIR_TMPMOUNT
+
+    mount -o remount,rw $CONFIGDIR
+    if [ -s "$RELOCATE_DIR/target_root.pem" ]; then
+        cp "$RELOCATE_DIR/target_root.pem" "$CONFIGDIR/root-certificate.pem"
+    fi
+    echo "$server" > "$CONFIGDIR/server"
+    rm -f "$CONFIGDIR/bootstrap-config.pb"
+    mount -o remount,ro $CONFIGDIR
+
+    # Controller-bound state. The vault is locked at this point; unlinking
+    # files of a locked fscrypt directory works without its key. With
+    # /persist/vault gone, vaultmgr creates a fresh vault and sealed key.
+    if [ "$(cat /run/eve.persist_type 2>/dev/null)" = "zfs" ]; then
+        relocate_destroy_zfs_vault
+    fi
+    relocate_wipe_contents "$PERSISTDIR/checkpoint"
+    relocate_wipe_contents "$PERSISTDIR/newlog/devUpload"
+    relocate_wipe_contents "$PERSISTDIR/newlog/appUpload"
+    relocate_wipe_contents "$PERSISTDIR/newlog/keepSentQueue"
+    relocate_wipe_contents "$PERSISTDIR/newlog/failedUpload"
+    rm -rf "$PERSISTDIR/vault" "$PERSISTDIR/clear" "$PERSISTDIR/snapshots" \
+        "$PERSISTDIR/status/uuid" \
+        "$PERSISTDIR/status/zedclient/OnboardingStatus" \
+        "$PERSISTDIR/status/policy-pcr.json" \
+        "$PERSISTDIR/status/sealingpcrs" \
+        "$PERSISTDIR"/status/tpm_measurement_* \
+        "$PERSISTDIR/status/vaultmgr/VaultConfig" \
+        "$PERSISTDIR/status/boot_vars" \
+        "$PERSISTDIR/patchEnvelopesCache" "$PERSISTDIR/patchEnvelopesUsageCache" \
+        "$PERSISTDIR/status/rebootConfig" "$PERSISTDIR/status/shutdownConfig" \
+        "$PERSISTDIR/status/lastdevcmdtimestamp" \
+        "$PERSISTDIR/status/scepclient" \
+        "$PERSISTDIR/status/zedagent/PatchEnvelopeInfoList" \
+        "$PERSISTDIR/status/zedagent/KubeClusterUpdateStatus" \
+        "$PERSISTDIR/status/zedkube/KubeConfig" \
+        "$PERSISTDIR/status/msrv" \
+        "$PERSISTDIR/status/volumemgr/AppAndImageToHash" \
+        "$PERSISTDIR/status/zedrouter/UUIDPairToNum" \
+        "$PERSISTDIR/status/volumemgr/VolumeCreatePending" \
+        "$PERSISTDIR/status/vault-migration-swap" \
+        "$PERSISTDIR/status/kvm-to-k-pending" \
+        "$PERSISTDIR/kube-status" "$PERSISTDIR"/k3s/wait_* \
+        "$PERSISTDIR/kubelog" "$PERSISTDIR/kube-save-var-lib"
+    touch "$PERSISTDIR/status/allow-vault-clean"
+
+    date +%s > "$RELOCATE_DIR/applied_at"
+    relocate_set_state applied
+    echo "$(date -Ins -u) RELOCATE: counter $counter: applied; controller is now $server" | tee /dev/console
+}
+
+apply_pending_relocation
+
 DIRS="$PERSIST_CERTS $PERSIST_AGENT_DEBUG /persist/status/zedclient/OnboardingStatus"
 
 # If /persist/installer/first-boot exists treat this as a first boot

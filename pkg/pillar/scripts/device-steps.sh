@@ -484,6 +484,53 @@ touch "$WATCHDOG_PID/zedclient.pid"
 
 rm -f $ZTMPDIR/zedrouterconfig.json
 
+# Relocation fallback (see pkg/pillar/relocate): if onboot.sh applied a
+# relocation on this boot and the new controller has not served a config
+# within fallback_min minutes (zedagent then writes "done"), swap target and
+# previous controller, mark the request failed and reboot, so onboot.sh moves
+# the node back. A failed revert is not retried, to avoid ping-pong.
+# Runs in the background because client blocks until it gets a UUID.
+relocate_watchdog() {
+    rdir=/persist/status/relocate
+    while [ "$(cat $rdir/state 2>/dev/null)" = applied ]; do
+        applied=$(cat $rdir/applied_at 2>/dev/null)
+        fallback=$(cat $rdir/fallback_min 2>/dev/null)
+        if [ -z "$applied" ] || [ -z "$fallback" ]; then
+            return
+        fi
+        if [ $(( $(date +%s) - applied )) -ge $(( fallback * 60 )) ]; then
+            counter=$(cat $rdir/counter 2>/dev/null)
+            if [ -f $rdir/is_revert ]; then
+                echo "$(date -Ins -u) RELOCATE: counter $counter: revert to $(cat $rdir/target_server) got no config either; giving up" | tee /dev/console
+                echo stuck > $rdir/state.tmp && mv -f $rdir/state.tmp $rdir/state
+                return
+            fi
+            # Record the failure for the controller that sent the request,
+            # unless this request already has an outcome.
+            key=$(cat $rdir/source_key 2>/dev/null)
+            if [ -n "$key" ]; then
+                mkdir -p $rdir/handled
+                last=$(cat "$rdir/handled/$key" 2>/dev/null)
+                [ "${last%% *}" = "$counter" ] || echo "$counter failed" > "$rdir/handled/$key"
+            fi
+            for f in _server _root.pem; do
+                [ -f "$rdir/target$f" ] && mv -f "$rdir/target$f" "$rdir/swap$f"
+                [ -f "$rdir/prev$f" ] && mv -f "$rdir/prev$f" "$rdir/target$f"
+                [ -f "$rdir/swap$f" ] && mv -f "$rdir/swap$f" "$rdir/prev$f"
+            done
+            touch $rdir/is_revert
+            echo revert > $rdir/state.tmp && mv -f $rdir/state.tmp $rdir/state
+            echo "RELOCATE: counter $counter: no config from $(cat $rdir/prev_server) within ${fallback}m; reverting to $(cat $rdir/target_server)" > /persist/reboot-reason
+            sync
+            echo "$(date -Ins -u) $(cat /persist/reboot-reason); rebooting" | tee /dev/console
+            zboot reset
+            return
+        fi
+        sleep 30
+    done
+}
+relocate_watchdog &
+
 CLIENT_COMMANDS="getUuid"
 echo "$(date -Ins -u) Get UUID of device registered in controller"
 if [ -f $CONFIGDIR/onboard.cert.pem ] && [ -f $CONFIGDIR/onboard.key.pem ]; then
