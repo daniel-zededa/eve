@@ -573,6 +573,9 @@ const (
 	// - server config spec: https://docs.k3s.io/cli/server
 	// - agent config spec: https://docs.k3s.io/cli/agent
 	K3sConfigOverride GlobalSettingKey = "k3s.config.override"
+	// RelocateTarget asks the node to move to another
+	// controller: base64(JSON) of RelocateRequest, see relocatetypes.go.
+	RelocateTarget GlobalSettingKey = "relocate.target"
 	// K3sVersionOverride : user override k3s version.  This version will take priority
 	// over any EVE-OS baseos version defined k3s version (pkg/kube/cluster-update.sh)
 	K3sVersionOverride GlobalSettingKey = "k3s.version"
@@ -1376,6 +1379,7 @@ func NewConfigItemSpecMap() ConfigItemSpecMap {
 
 	//K3s Settings
 	configItemSpecMap.AddStringItem(K3sConfigOverride, "", base64Validator)
+	configItemSpecMap.AddStringItem(RelocateTarget, "", relocateTargetValidator)
 	configItemSpecMap.AddStringItem(K3sVersionOverride, "", k3sVersionValidator)
 	configItemSpecMap.AddStringItem(KubernetesVmiDescheduleEvents, "", blankValidator)
 	// DnidOutageThresholdForUsage - ten minutes by default. The minimum is a

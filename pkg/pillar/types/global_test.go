@@ -300,6 +300,7 @@ func TestNewConfigItemSpecMap(t *testing.T) {
 		DiagProbeRemoteHTTPSEndpoint,
 		EnableTCPMSSClamping,
 		K3sConfigOverride,
+		RelocateTarget,
 		AppBootOrder,
 		K3sVersionOverride,
 		SCEPRetryInterval,
