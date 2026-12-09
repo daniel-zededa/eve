@@ -528,6 +528,7 @@ func configTimerTask(getconfigCtx *getconfigContext, handleChannel chan interfac
 	if withNetTracing {
 		publishConfigNetdump(ctx, retVal, tracedReqs)
 	}
+	relocateTick(getconfigCtx)
 
 	configInterval := ctx.globalConfig.GlobalValueInt(types.ConfigInterval)
 	interval := time.Duration(configInterval) * time.Second
@@ -571,6 +572,7 @@ func configTimerTask(getconfigCtx *getconfigContext, handleChannel chan interfac
 			if withNetTracing {
 				publishConfigNetdump(ctx, retVal, tracedReqs)
 			}
+			relocateTick(getconfigCtx)
 
 		case <-tickerInfo.C:
 			start := time.Now()
