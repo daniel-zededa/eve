@@ -92,6 +92,10 @@ type ClientOptions struct {
 	// TLSConfig defines TLS settings to use for HTTPS requests (e.g., certificates, ciphers).
 	// Optional argument.
 	TLSConfig *tls.Config
+	// ExtraRootCAsPEM are added to the TLS root CAs on top of
+	// /config/root-certificate.pem (used to probe another controller).
+	// Optional argument.
+	ExtraRootCAsPEM []byte
 	// AgentMetrics is used to record send attempt metrics (successes, failures, etc.).
 	AgentMetrics *AgentMetrics
 	// NetworkSendTimeout is the timeout duration for sending HTTP requests.

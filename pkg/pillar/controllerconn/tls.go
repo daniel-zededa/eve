@@ -132,6 +132,13 @@ func (c *Client) GetTLSConfig(clientCert *tls.Certificate) (*tls.Config, error) 
 		return nil, errors.New(errStr)
 	}
 
+	if len(c.ExtraRootCAsPEM) > 0 &&
+		!caCertPool.AppendCertsFromPEM(c.ExtraRootCAsPEM) {
+		errStr := "Failed to append ExtraRootCAsPEM"
+		c.log.Error(errStr)
+		return nil, errors.New(errStr)
+	}
+
 	// Add on proxy certs if any and
 	// save them in the Client's internal variable, could be empty
 	c.prevCertPEM = c.cacheProxyCerts()
