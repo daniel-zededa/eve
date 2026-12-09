@@ -269,7 +269,11 @@ const (
 )
 
 // Just a conversion method between our enum and ModemManager enum.
-func wwanAuthProtocolToBearerAllowedAuth(authProto types.WwanAuthProtocol) int {
+// MMBearerAllowedAuth is a flags type sent over D-Bus as uint32 ("u").
+// It must not be returned as a plain int: godbus would encode that as int32 ("i"),
+// which ModemManager rejects with a GLib-CRITICAL and then treats as
+// MM_BEARER_ALLOWED_AUTH_UNKNOWN, i.e. the configured auth method is ignored.
+func wwanAuthProtocolToBearerAllowedAuth(authProto types.WwanAuthProtocol) uint32 {
 	switch authProto {
 	case types.WwanAuthProtocolNone:
 		return BearerAllowedAuthNone

@@ -1369,25 +1369,8 @@ func (c *Client) Connect(
 	}
 	// Set the initial EPS bearer (aka LTE attach) config first if provided by the user.
 	if args.AttachAPN != "" {
-		attachProps := make(map[string]interface{})
-		attachProps["apn"] = args.AttachAPN
-		attachProps["allowed-auth"] = wwanAuthProtocolToBearerAllowedAuth(
-			args.AttachAuthProtocol)
-		if args.DecryptedAttachUsername != "" {
-			attachProps["user"] = args.DecryptedAttachUsername
-			//pragma: allowlist nextline secret
-			attachProps["password"] = args.DecryptedAttachPassword
-		}
-		switch args.AttachIPType {
-		case types.WwanIPTypeIPv4:
-			attachProps["ip-type"] = uint32(BearerIPFamilyIPv4)
-		case types.WwanIPTypeIPv4AndIPv6:
-			attachProps["ip-type"] = uint32(BearerIPFamilyIPv4v6)
-		case types.WwanIPTypeIPv6:
-			attachProps["ip-type"] = uint32(BearerIPFamilyIPv6)
-		}
 		err = c.callDBusMethodWithTimeout(modemObj, Modem3GPPMethodSetInitialEpsBearer,
-			setInitEPSBearerTimeout, nil, attachProps)
+			setInitEPSBearerTimeout, nil, attachBearerProps(args))
 		if err != nil {
 			// SetInitialEpsBearerSettings may return the same uninformative
 			// errors as Connect; try to determine a better cause.
@@ -1408,31 +1391,70 @@ func (c *Client) Connect(
 			// to continue trying to register/connect in the background.
 		}
 	}
-	// Prepare connection settings.
-	connProps := make(map[string]interface{})
-	connProps["apn"] = args.APN
-	connProps["allowed-auth"] = wwanAuthProtocolToBearerAllowedAuth(args.AuthProtocol)
-	if args.DecryptedUsername != "" {
-		connProps["user"] = args.DecryptedUsername
-		//pragma: allowlist nextline secret
-		connProps["password"] = args.DecryptedPassword
-	}
-	connProps["allow-roaming"] = !args.ForbidRoaming
-	switch args.IPType {
-	case types.WwanIPTypeIPv4:
-		connProps["ip-type"] = uint32(BearerIPFamilyIPv4)
-	case types.WwanIPTypeIPv4AndIPv6:
-		connProps["ip-type"] = uint32(BearerIPFamilyIPv4v6)
-	case types.WwanIPTypeIPv6:
-		connProps["ip-type"] = uint32(BearerIPFamilyIPv6)
-	}
-	ipSettings, err := c.runSimpleConnect(modemObj, connProps)
+	ipSettings, err := c.runSimpleConnect(modemObj, connectBearerProps(args))
 	if err != nil {
 		err = fmt.Errorf("failed to connect modem %s to APN %s: %v",
 			modemPath, args.APN, err)
 		return ipSettings, err
 	}
 	return ipSettings, nil
+}
+
+// attachBearerProps builds the bearer properties dictionary (a{sv}) passed to
+// Modem3gpp.SetInitialEpsBearerSettings.
+//
+// Every value must have exactly the D-Bus type that ModemManager expects
+// (see MMBearerProperties / MM3gppProfile). ModemManager reads these values with
+// g_variant_get_<type>(); a mismatching type is not rejected with an error, it only
+// produces a GLib-CRITICAL in the log and the property silently falls back to its
+// default. In particular, flags/enums like "allowed-auth" and "ip-type" must be uint32.
+func attachBearerProps(args ConnectionArgs) map[string]interface{} {
+	props := make(map[string]interface{})
+	props["apn"] = args.AttachAPN
+	props["allowed-auth"] = wwanAuthProtocolToBearerAllowedAuth(args.AttachAuthProtocol)
+	if args.DecryptedAttachUsername != "" {
+		props["user"] = args.DecryptedAttachUsername
+		//pragma: allowlist nextline secret
+		props["password"] = args.DecryptedAttachPassword
+	}
+	if ipType, ok := wwanIPTypeToBearerIPFamily(args.AttachIPType); ok {
+		props["ip-type"] = ipType
+	}
+	return props
+}
+
+// connectBearerProps builds the bearer properties dictionary (a{sv}) passed to
+// Simple.Connect for the data bearer. The same D-Bus typing rules as for
+// attachBearerProps apply.
+func connectBearerProps(args ConnectionArgs) map[string]interface{} {
+	props := make(map[string]interface{})
+	props["apn"] = args.APN
+	props["allowed-auth"] = wwanAuthProtocolToBearerAllowedAuth(args.AuthProtocol)
+	if args.DecryptedUsername != "" {
+		props["user"] = args.DecryptedUsername
+		//pragma: allowlist nextline secret
+		props["password"] = args.DecryptedPassword
+	}
+	props["allow-roaming"] = !args.ForbidRoaming
+	if ipType, ok := wwanIPTypeToBearerIPFamily(args.IPType); ok {
+		props["ip-type"] = ipType
+	}
+	return props
+}
+
+// wwanIPTypeToBearerIPFamily converts our IP type enum to MMBearerIpFamily (uint32).
+// Returns false if the IP type is unspecified, in which case "ip-type" should be
+// omitted and ModemManager/modem default is used.
+func wwanIPTypeToBearerIPFamily(ipType types.WwanIPType) (uint32, bool) {
+	switch ipType {
+	case types.WwanIPTypeIPv4:
+		return BearerIPFamilyIPv4, true
+	case types.WwanIPTypeIPv4AndIPv6:
+		return BearerIPFamilyIPv4v6, true
+	case types.WwanIPTypeIPv6:
+		return BearerIPFamilyIPv6, true
+	}
+	return 0, false
 }
 
 func (c *Client) runSimpleConnect(modemObj dbus.BusObject,
