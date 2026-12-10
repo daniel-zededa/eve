@@ -1018,7 +1018,7 @@ func (ctx KvmContext) Setup(status types.DomainStatus, config types.DomainConfig
 		}
 	}
 
-	spec, err := ctx.setupSpec(&status, &config, status.OCIConfigDir)
+	spec, err := ctx.setupSpec(&status, &config, status.OCIConfigDir, nil)
 
 	if err != nil {
 		return logError("failed to load OCI spec for domain %s: %v", status.DomainName, err)

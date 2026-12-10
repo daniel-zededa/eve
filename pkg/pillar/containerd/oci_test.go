@@ -509,7 +509,7 @@ func TestCreateMountPointExecEnvFiles(t *testing.T) {
 	}
 	spec.UpdateMounts([]types.DiskStatus{
 		{FileLocation: "/foo/baz.qcow2", Format: zconfig.Format_QCOW2},
-		{FileLocation: "/foo/bar", Format: zconfig.Format_CONTAINER}})
+		{FileLocation: "/foo/bar", Format: zconfig.Format_CONTAINER}}, nil)
 	spec.Get().Root.Path = rootFsDir
 	err = spec.AddLoader(rootDir)
 	if err != nil {
@@ -691,7 +691,7 @@ func TestPrepareMount(t *testing.T) {
 			spec.UpdateEnvVar(tt.args.envVars, false)
 			spec.UpdateMounts([]types.DiskStatus{
 				{FileLocation: "/foo/baz.qcow2", Format: zconfig.Format_QCOW2},
-				{FileLocation: "/foo/bar", Format: zconfig.Format_CONTAINER}})
+				{FileLocation: "/foo/bar", Format: zconfig.Format_CONTAINER}}, nil)
 			spec.Get().Root.Path = path.Join(oldTempRootPath, "rootfs")
 			if err := spec.AddLoader(filepath.Join(oldTempRootPath, "tmp")); err != nil || tt.wantErr != nil {
 				if (tt.wantErr == nil) || ((err != nil) && (tt.wantErr.Error() != err.Error())) {
@@ -758,10 +758,10 @@ func TestUpdateMounts(t *testing.T) {
 		{MountDir: "/override", Format: zconfig.Format_QCOW2, FileLocation: "/foo/bam.qcow2", ReadOnly: true},
 	}
 
-	g.Expect(spec.UpdateMounts([]types.DiskStatus{})).ToNot(HaveOccurred())
-	g.Expect(spec.UpdateMounts([]types.DiskStatus{{MountDir: "/", Format: zconfig.Format_CONTAINER}})).ToNot(HaveOccurred())
+	g.Expect(spec.UpdateMounts([]types.DiskStatus{}, nil)).ToNot(HaveOccurred())
+	g.Expect(spec.UpdateMounts([]types.DiskStatus{{MountDir: "/", Format: zconfig.Format_CONTAINER}}, nil)).ToNot(HaveOccurred())
 
-	g.Expect(spec.UpdateMounts(tresAmigos)).ToNot(HaveOccurred())
+	g.Expect(spec.UpdateMounts(tresAmigos, nil)).ToNot(HaveOccurred())
 	g.Expect(spec.Mounts).To(ConsistOf([]specs.Mount{
 		{Destination: "/test", Source: "/test", Type: "bind", Options: []string{"ro"}},
 		{Destination: "/dev/eve/volumes/by-id/1", Type: "bind", Source: "/foo/baz/rootfs", Options: []string{"rbind", "rw"}},
@@ -771,7 +771,33 @@ func TestUpdateMounts(t *testing.T) {
 	g.Expect(spec.Annotations).To(Equal(map[string]string{eveOCIMountPointsLabel: "/override\n"}))
 
 	tresAmigos[1].MountDir = "foobar"
-	g.Expect(spec.UpdateMounts(tresAmigos)).To(HaveOccurred())
+	g.Expect(spec.UpdateMounts(tresAmigos, nil)).To(HaveOccurred())
+}
+
+// A blank volume that pillar already mounted on the host (native containers)
+// is bound as a directory at its mount path, not as a file under it, and does
+// not go to the shim's mountPoints.
+func TestUpdateMountsMountedVolume(t *testing.T) {
+	g := NewGomegaWithT(t)
+	spec := ociSpec{
+		name:    "test",
+		volumes: map[string]struct{}{},
+		Spec:    specs.Spec{Annotations: map[string]string{}},
+	}
+	disks := []types.DiskStatus{
+		{MountDir: "/", Format: zconfig.Format_CONTAINER, FileLocation: "/vol/root"},
+		{MountDir: "/data", Format: zconfig.Format_RAW, FileLocation: "/vol/v1.raw", DisplayName: "v1"},
+		{MountDir: "/raw", Format: zconfig.Format_RAW, FileLocation: "/vol/v2.raw"},
+	}
+	g.Expect(spec.UpdateMounts(disks, map[int]string{1: "/run/tasks/volumes/app/1"})).To(Succeed())
+	g.Expect(spec.Mounts).To(ConsistOf([]specs.Mount{
+		{Destination: "/dev/eve/volumes/by-id/1", Type: "bind", Source: "/run/tasks/volumes/app/1", Options: []string{"rbind", "rw"}},
+		{Destination: "/dev/eve/volumes/by-name/v1", Type: "bind", Source: "/run/tasks/volumes/app/1", Options: []string{"rbind", "rw"}},
+		{Destination: "/data", Type: "bind", Source: "/run/tasks/volumes/app/1", Options: []string{"rbind", "rw"}},
+		{Destination: "/dev/eve/volumes/by-id/2", Type: "bind", Source: "/vol/v2.raw", Options: []string{"rbind", "rw"}},
+		{Destination: "/raw/2", Type: "bind", Source: "/vol/v2.raw", Options: []string{"rbind", "rw"}},
+	}))
+	g.Expect(spec.Annotations).To(Equal(map[string]string{eveOCIMountPointsLabel: "/raw\n"}))
 }
 
 func TestEnvs(t *testing.T) {

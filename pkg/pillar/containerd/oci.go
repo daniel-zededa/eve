@@ -73,7 +73,7 @@ type OCISpec interface {
 	UpdateVifList([]types.VifConfig)
 	UpdateFromDomain(dom *types.DomainConfig, status *types.DomainStatus)
 	UpdateFromVolume(string) error
-	UpdateMounts([]types.DiskStatus) error
+	UpdateMounts(disks []types.DiskStatus, mountedVolumes map[int]string) error
 	UpdateEnvVar(map[string]string, bool)
 	UpdateWithIoBundles(config *types.DomainConfig, aa *types.AssignableAdapters, domainID int) error
 	GrantFullAccessToDevices()
@@ -646,14 +646,21 @@ func (s *ociSpec) updateFromImageConfig(config v1.ImageConfig) error {
 	return oci.WithAdditionalGIDs("root")(ctrdCtx, s.client.ctrdClient, &dummy, &s.Spec)
 }
 
-// UpdateMounts adds volume specification mount points to the OCI runtime spec
-func (s *ociSpec) UpdateMounts(disks []types.DiskStatus) error {
+// UpdateMounts adds volume specification mount points to the OCI runtime spec.
+// mountedVolumes maps disk indexes to volumes that are already mounted on the
+// host (blank volumes of native containers): that directory is bound at the
+// volume's mount path itself, instead of the image file under it.
+func (s *ociSpec) UpdateMounts(disks []types.DiskStatus, mountedVolumes map[int]string) error {
 	ociVolumeData := "rootfs"
 	blkMountPoints := ""
 
 	for id, disk := range disks {
 		dst := disk.MountDir
 		src := disk.FileLocation
+		mountedDir, mounted := mountedVolumes[id]
+		if mounted {
+			src = mountedDir
+		}
 		opts := []string{"rbind"}
 		if disk.ReadOnly {
 			opts = append(opts, "ro")
@@ -680,7 +687,7 @@ func (s *ociSpec) UpdateMounts(disks []types.DiskStatus) error {
 			dests = append(dests, "/dev/eve/volumes/by-name/"+disk.DisplayName)
 		}
 		if dst != "" {
-			if disk.Format != zconfig.Format_CONTAINER {
+			if disk.Format != zconfig.Format_CONTAINER && !mounted {
 				// this is a bit of a hack: we assume that anything but
 				// the container image has to be a file and thus make it
 				// appear *under* destination directory as a file with ID

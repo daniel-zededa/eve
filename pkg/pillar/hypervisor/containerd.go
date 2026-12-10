@@ -80,8 +80,11 @@ func (ctx ctrdContext) Task(status *types.DomainStatus) types.Task {
 	return ctx
 }
 
+// setupSpec builds the OCI spec of a domain. mountedVolumes maps disk indexes
+// to volumes already mounted on the host (native containers only, see
+// prepareNativeVolumes); nil for a shim VM, whose init mounts its own volumes.
 func (ctx ctrdContext) setupSpec(status *types.DomainStatus, config *types.DomainConfig,
-	volume string) (containerd.OCISpec, error) {
+	volume string, mountedVolumes map[int]string) (containerd.OCISpec, error) {
 	spec, err := ctx.ctrdClient.NewOciSpec(status.DomainName, config.Service)
 	if err != nil {
 		logError("failed to create OCI spec for domain %s: %v", status.DomainName, err)
@@ -93,7 +96,10 @@ func (ctx ctrdContext) setupSpec(status *types.DomainStatus, config *types.Domai
 		return nil, err
 	}
 	spec.UpdateFromDomain(config, status)
-	spec.UpdateMounts(status.DiskStatusList)
+	if err := spec.UpdateMounts(status.DiskStatusList, mountedVolumes); err != nil {
+		logError("failed to update mounts in OCI spec for domain %s: %v", status.DomainName, err)
+		return nil, err
+	}
 	spec.UpdateVifList(config.VifList)
 	spec.UpdateEnvVar(status.EnvVariables, status.ExpandEnvVariables)
 
@@ -101,12 +107,23 @@ func (ctx ctrdContext) setupSpec(status *types.DomainStatus, config *types.Domai
 }
 
 func (ctx ctrdContext) Setup(status types.DomainStatus, config types.DomainConfig,
-	aa *types.AssignableAdapters, globalConfig *types.ConfigItemValueMap, file *os.File) error {
+	aa *types.AssignableAdapters, globalConfig *types.ConfigItemValueMap, file *os.File) (err error) {
 	if status.OCIConfigDir == "" {
 		return logError("failed to run domain %s: not based on an OCI image", status.DomainName)
 	}
 
-	spec, err := ctx.setupSpec(&status, &config, status.OCIConfigDir)
+	// No shim here to format and mount blank volumes: do it on the host.
+	mountedVolumes, err := prepareNativeVolumes(status.DomainName, status.DiskStatusList)
+	if err != nil {
+		return logError("preparing volumes for domain %s failed: %v", status.DomainName, err)
+	}
+	defer func() {
+		if err != nil {
+			teardownNativeVolumes(status.DomainName)
+		}
+	}()
+
+	spec, err := ctx.setupSpec(&status, &config, status.OCIConfigDir, mountedVolumes)
 	if err != nil {
 		return logError("setting up OCI spec for domain %s failed %v", status.DomainName, err)
 	}
@@ -191,6 +208,8 @@ func (ctx ctrdContext) Delete(domainName string) error {
 	if err := ctx.ctrdClient.CtrDeleteContainer(ctrdCtx, domainName); err != nil {
 		return err
 	}
+	// the container is gone: its volumes can come off the host
+	teardownNativeVolumes(domainName)
 	if persistentSnapshotExists, _ := ctx.ctrdClient.CtrSnapshotExists(ctrdCtx, domainName); persistentSnapshotExists {
 		if err := ctx.ctrdClient.CtrRemoveSnapshot(ctrdCtx, domainName); err != nil {
 			return err
@@ -218,6 +237,8 @@ func (ctx ctrdContext) Cleanup(domainName string) error {
 			return err
 		}
 	}
+	// mounts left behind without a container
+	teardownNativeVolumes(domainName)
 	return nil
 }
 
